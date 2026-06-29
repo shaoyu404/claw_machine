@@ -1,0 +1,37 @@
+# Virtual environment
+.venv/
+venv/
+env/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+*.egg
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Gradio
+.gradio/
+certificate.pem
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Large model files (checkpoints / pretrained)
+models/
+checkpoints/best_model/
+checkpoints/final_model/
+
+# Ollama models (huge, download separately)
+*.bin
+
+# Env config
+.env
