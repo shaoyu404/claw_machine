@@ -8,7 +8,9 @@
 ASR_MODEL_SIZE = "base"               # "tiny" | "base" | "small" | "medium" | "large-v3"
 ASR_DEVICE = "auto"                   # "cpu" | "cuda" | "auto"
 ASR_COMPUTE_TYPE = "int8"             # "int8" | "int8_float16" | "float16" | "default"
-ASR_LANG = "zh"                       # Source language: "zh" or None for auto-detect
+ASR_LANG = "zh"           
+ASR_ENGINE = "sensevoice"       # 改回 "whisper" 就切回原本的 faster-whisper
+SENSEVOICE_DEVICE = "cuda:0"             # Source language: "zh" or None for auto-detect
 
 # LLM 模型選擇（三個可用選項）：
 #   qwen3.6:27b  → 17GB，平衡型
