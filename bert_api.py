@@ -9,29 +9,36 @@
 #   或
 #   uvicorn bert_api:app --host 0.0.0.0 --port 8080
 
-import time
-import logging
-import torch
-import torch.nn as nn
-from pathlib import Path
-from contextlib import asynccontextmanager
-from typing import Optional
+import time                                             # 用於計算程式執行的時間（例如計算模型推理花了多少毫秒）
+import logging                                          # 用於在終端機列印標準日誌（Log），方便追蹤程式運行狀態或排查錯誤
+import torch                                            # PyTorch 核心套件，用來處理張量（Tensor）、GPU 加速以及模型運算                       
+import torch.nn as nn                                   # PyTorch 的神經網路模組（Neural Network），用來搭建客製化的分類器結構
+from pathlib import Path                                # 用於處理檔案與資料夾路徑，比舊的 os.path 更直覺、更好用
+from contextlib import asynccontextmanager              # 用於管理非同步資源的生命週期（這裡用來控制 API 啟動時加載模型、關閉時釋放）
+from typing import Optional                             # 用於型態標註（Type Hinting），表示某個變數可以是特定型態或 None
 
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from transformers import AutoTokenizer, AutoModel
+from fastapi import FastAPI, HTTPException              # FastAPI 是核心 Web 框架；HTTPException 用於回傳錯誤訊息（如 400 Bad Request）
+from fastapi.middleware.cors import CORSMiddleware      # 解決跨來源資源共享（CORS）問題，允許前端（網頁）跨網域呼叫這個 API
+from pydantic import BaseModel                          # 用於定義 API 的資料結構（Schema），會自動驗證前端傳進來的 JSON 欄位與型態是否正確
+from transformers import AutoTokenizer, AutoModel       # AutoTokenizer 用於將人類文字轉成電腦懂的數字（Token）
+                                                        # AutoModel 用於載入預訓練的 BERT 語言模型（這裡指的是 mmBERT）
+
+import subprocess                                                        
 
 # ──────────────────────────────────────────
 #  設定
 # ──────────────────────────────────────────
 
+# 【模型權重路徑】：指定 AI 模型檔案存放的資料夾（Checkpoint）。
+# ⚠️ 注意：如果換電腦執行、或者使用者名稱不是 shaoyu，一定要修改此處路徑！
 CKPT_DIR = Path("/home/shaoyu/claw_machine/checkpoints/best_model")
-MAX_LEN  = 64
-DROPOUT  = 0.1
-HOST     = "0.0.0.0"
-PORT     = 8080
+MAX_LEN  = 64               # 【最大文字長度】：限制輸入的句子最多只吃 64 個字（Token），超出的部分會被切斷，確保模型運算速度。
+DROPOUT  = 0.1              # 【失活率】：深度學習中用來防止模型過擬合（Overfitting）的參數，這裡設定為 10%。
+HOST     = "0.0.0.0"        # 【伺服器 IP 設定】：設為 "0.0.0.0" 代表綁定本機所有網路介面，允許同個區域網路或外網的所有設備連線過來。
+PORT     = 8080             # 【伺服器連接埠】：指定 API 服務對外開放的 Port 號為 8080。
 
+# 【大腦認知標籤】：定義 AI 模型唯一認得的 15 種行為類別。
+# 不論使用者說什麼話，AI 都必須從這 15 個標籤中挑出一個最接近的。
 LABELS = [
     "forward_small",  "forward_medium",  "forward_large",
     "backward_small", "backward_medium", "backward_large",
@@ -39,13 +46,19 @@ LABELS = [
     "right_small",    "right_medium",    "right_large",
     "grab", "release", "none",
 ]
+
+# 【ID 轉標籤字典】：利用字典生成式，把數字索引（0~14）與文字標籤做對應（如 {0: "forward_small", 12: "grab"}）。
+# 因為 AI 數學運算只認得數字，這用於最後將 AI 輸出的數字還原成人類看得懂的動作文字。
 ID2LABEL = {i: l for i, l in enumerate(LABELS)}
-
+# 【距離映射表】：將語意上的程度（小、中、大），量化轉換為真實機台硬體看得懂的物理控制數值。
 DISTANCE_MAP  = {"small": 10, "medium": 30, "large": 80}
+# 【方向映射表】：將前後左右的移動方向，對應到夾娃娃機內部爪子的二維數學座標軸（X 軸與 Y 軸）。
 DIRECTION_MAP = {"forward": "+Y", "backward": "-Y", "left": "-X", "right": "+X"}
-
+# 【日誌基本設定】：配置後端終端機（小黑窗）列印訊息的規則。
+# level=logging.INFO 代表只印出一般重要資訊、警告或錯誤；format 則規範了每條日誌都必須包含時間、等級與訊息。
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s [%(levelname)s] %(message)s")
+# 【日誌物件宣告】：初始化目前這個檔案的 logger 物件，後續程式呼叫 `logger.info("...")` 就會依上方格式印出狀態。
 logger = logging.getLogger(__name__)
 
 
@@ -72,7 +85,7 @@ class CommandClassifier(nn.Module):
 
 
 # ──────────────────────────────────────────
-#  全域模型（在 lifespan 裡載入）
+#  全域模型（在 lifespan 裡載入）、初始化
 # ──────────────────────────────────────────
 
 model_state = {}
@@ -84,23 +97,36 @@ async def lifespan(app: FastAPI):
     logger.info(f"載入模型: {CKPT_DIR}")
     t0 = time.perf_counter()
 
-    device    = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    tokenizer = AutoTokenizer.from_pretrained(str(CKPT_DIR))
-    model     = CommandClassifier(str(CKPT_DIR)).to(device)
-    model.classifier.load_state_dict(
-        torch.load(CKPT_DIR / "classifier.pt", map_location=device, weights_only=True)
-    )
-    model.eval()
+    device    = torch.device("cuda" if torch.cuda.is_available() else "cpu")                # 1. 偵測有沒有顯示卡 (GPU) 可以加速，沒有就用 CPU
+    tokenizer = AutoTokenizer.from_pretrained(str(CKPT_DIR))                                # 2. 載入文字斷詞器 (Tokenizer)，負責把人類文字轉成數字
+    model     = CommandClassifier(str(CKPT_DIR)).to(device)                                 # 3. 初始化 AI 分類器模型結構，並搬移到指定的運算裝置 (GPU/CPU)
+    model.classifier.load_state_dict(                                                       #------------------------------------------
+        torch.load(CKPT_DIR / "classifier.pt", map_location=device, weights_only=True)      # 4. 載入訓練好的大腦權重檔案 (classifier.pt)
+    )                                                                                       #------------------------------------------
+    model.eval() #[cite: 5]                                                                 # 5. 將模型切換至「評估/推論模式」（關閉 Dropout，確保預測結果穩定）
 
-    model_state["model"]     = model
-    model_state["tokenizer"] = tokenizer
-    model_state["device"]    = device
+    # ──────────────────────────────────────────────────────────
+    # 🚀 這裡加入：在背景啟動你的獨立 .py 程式
+    # ──────────────────────────────────────────────────────────
+    #(取消註解)logger.info("正在啟動背景常駐程式...")
+    
+    #(取消註解)bg_process = subprocess.Popen(["python", "my_background_script.py"])          # 假設檔名叫做 my_background_script.py
+
+    model_state["model"]     = model                                                        #------------------------------------------
+    model_state["tokenizer"] = tokenizer                                                    #6. 把初始化完的資源通通存入「全域字典」model_state 裡，讓後續的 API 接口隨時取用
+    model_state["device"]    = device                                                       
+    model_state["background_process"] = bg_process
 
     logger.info(f"模型載入完成（{time.perf_counter()-t0:.2f}s）| 裝置: {device}")
-    yield
-    logger.info("關閉 API server")
-
-
+    yield                                                                                   # 🚀 【分界點】到這裡初始化正式結束！接著 API 開始對外開放提供服務
+    logger.info("關閉 API server")#[cite: 6]
+    #(取消註解)
+    #if "background_process" in model_state:
+    #        logger.info("偵測到運作中的背景程式，正在進行安全強制關閉...")
+    #        model_state["background_process"].terminate()  # 發送關閉訊號給背景程式
+    #        model_state["background_process"].wait()       # 等待它完全釋放資源結束
+    #        logger.info("背景常駐程式已成功關閉。")
+    #(取消註解)
 # ──────────────────────────────────────────
 #  FastAPI app
 # ──────────────────────────────────────────
